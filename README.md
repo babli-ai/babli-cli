@@ -1,5 +1,4 @@
-> Read-only mirror of the published `babli` CLI. Source lives in the monorepo
-> (infi-pc/babli). Install with `npm i -g babli`.
+> Read-only mirror of the published `babli` CLI. Source lives in the monorepo (infi-pc/babli). Install with `npm i -g babli`.
 
 # Babli CLI
 
@@ -561,7 +560,44 @@ The empty string is supported, as are non-empty sentinels such as
 `"NOT_TRANSLATED"`. This setting applies to local file values; approved
 non-empty server translations are never overwritten automatically.
 
+### Use your own agent for translation and review
 
+Push source changes and prepare key descriptions first. Then export the same context Babli prepares for hosted models:
 
-
+```bash
+babli agent prepare translation --source en --languages cs,de --output .babli/work/translation
+# Ask your agent to follow .babli/work/translation/instructions.md.
+babli agent validate .babli/work/translation
+babli agent import .babli/work/translation
+babli agent prepare review --source en --languages cs,de --output .babli/work/review
+# Ask fresh review workers to follow .babli/work/review/instructions.md.
+babli agent validate .babli/work/review
+babli agent import .babli/work/review
 ```
+
+Use repeatable `--key-id` to scope preparation; translation defaults to missing values. `--replace-existing` explicitly requests replacements. `--source-wording` prepares review of the selected source wording itself, for example `--source en --languages en`. `--recheck <result-id>` prepares an external review recheck that carries forward prior findings, concern identities, and clarifications. Existing source approval and reference eligibility rules still apply to translation.
+
+`prepare` prints a request UUID before submission. Reuse `--request-id` after an uncertain response, or use `babli agent download <run-id> --output <directory>` to resume export. Matching files are preserved; different package content is rejected. `babli agent status <directory>` fetches server receipts and batch freshness. All commands support `--json --no-interaction`.
+
+Workers write one result envelope per batch with the supplied identities, input hash, provenance, and output schema. Report the actual worker's observable model/tool/reasoning settings; unknown settings must remain unknown. Coordinators can pass known worker defaults with `--tool`, `--tool-version`, `--provider`, `--model`, `--model-alias`, `--reasoning-effort`, `--thinking-mode`, `--thinking-budget`, or `--metadata <path>` (per-batch JSON overrides); CLI defaults backfill only `unknown` fields as `cli_reported` and never overwrite explicit `agent_reported` worker fields. The CLI version is recorded automatically. Client-reported settings are attribution, not verified provider claims. Never include credentials or private reasoning traces.
+
+Example `--metadata` JSON file (all fields optional, camelCase):
+
+```json
+{
+  "defaults": {
+    "tool": "claude-code",
+    "provider": "anthropic",
+    "model": "claude-sonnet-4-6",
+    "reasoningEffort": "high"
+  },
+  "batches": {
+    "<batch-uuid>": {
+      "model": "claude-opus-4-6",
+      "thinkingBudget": 8192
+    }
+  }
+}
+```
+
+Validation checks shape and exact coverage locally; imports additionally validate evidence, current versions and context on the server. Valid current external passes grant AI approval without a separate approval action. Translation receipts distinguish `applied` entries from retained `candidates` (and report format warnings); translation imports alone do not approve wording. Stale reviews require fresh preparation. Exact imports are idempotent; changed output or provenance conflicts. Missing, invalid, stale, or conflicted batches are isolated per batch and reported with exit code 2 while valid batches still import. Hosted inference credits are not charged for external execution; your agent's usage limits apply.

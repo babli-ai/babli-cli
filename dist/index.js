@@ -3,13 +3,13 @@ import yaml from 'js-yaml';
 import PO from 'pofile';
 import Papa from 'papaparse';
 import { Parser, Language, Query } from 'web-tree-sitter';
-import path$2, { join, resolve } from 'path';
-import { createHash, randomUUID } from 'node:crypto';
+import path$2, { join, resolve as resolve$1 } from 'path';
+import { randomUUID, createHash } from 'node:crypto';
+import fs$1, { readFile, writeFile as writeFile$1, link, rm, mkdir } from 'node:fs/promises';
+import path$1, { join as join$1, resolve } from 'node:path';
 import * as fs from 'fs/promises';
 import fs__default from 'fs/promises';
 import { stdin, env } from 'process';
-import fs$1, { readFile } from 'node:fs/promises';
-import path$1 from 'node:path';
 import open from 'open';
 import { glob } from 'glob';
 import { parse, stringify } from 'yaml';
@@ -3378,6 +3378,137 @@ ZodUnion.create = (types, params) => {
         ...processCreateParams(params),
     });
 };
+/////////////////////////////////////////////////////
+/////////////////////////////////////////////////////
+//////////                                 //////////
+//////////      ZodDiscriminatedUnion      //////////
+//////////                                 //////////
+/////////////////////////////////////////////////////
+/////////////////////////////////////////////////////
+const getDiscriminator = (type) => {
+    if (type instanceof ZodLazy) {
+        return getDiscriminator(type.schema);
+    }
+    else if (type instanceof ZodEffects) {
+        return getDiscriminator(type.innerType());
+    }
+    else if (type instanceof ZodLiteral) {
+        return [type.value];
+    }
+    else if (type instanceof ZodEnum) {
+        return type.options;
+    }
+    else if (type instanceof ZodNativeEnum) {
+        // eslint-disable-next-line ban/ban
+        return util.objectValues(type.enum);
+    }
+    else if (type instanceof ZodDefault) {
+        return getDiscriminator(type._def.innerType);
+    }
+    else if (type instanceof ZodUndefined) {
+        return [undefined];
+    }
+    else if (type instanceof ZodNull) {
+        return [null];
+    }
+    else if (type instanceof ZodOptional) {
+        return [undefined, ...getDiscriminator(type.unwrap())];
+    }
+    else if (type instanceof ZodNullable) {
+        return [null, ...getDiscriminator(type.unwrap())];
+    }
+    else if (type instanceof ZodBranded) {
+        return getDiscriminator(type.unwrap());
+    }
+    else if (type instanceof ZodReadonly) {
+        return getDiscriminator(type.unwrap());
+    }
+    else if (type instanceof ZodCatch) {
+        return getDiscriminator(type._def.innerType);
+    }
+    else {
+        return [];
+    }
+};
+class ZodDiscriminatedUnion extends ZodType {
+    _parse(input) {
+        const { ctx } = this._processInputParams(input);
+        if (ctx.parsedType !== ZodParsedType.object) {
+            addIssueToContext(ctx, {
+                code: ZodIssueCode.invalid_type,
+                expected: ZodParsedType.object,
+                received: ctx.parsedType,
+            });
+            return INVALID;
+        }
+        const discriminator = this.discriminator;
+        const discriminatorValue = ctx.data[discriminator];
+        const option = this.optionsMap.get(discriminatorValue);
+        if (!option) {
+            addIssueToContext(ctx, {
+                code: ZodIssueCode.invalid_union_discriminator,
+                options: Array.from(this.optionsMap.keys()),
+                path: [discriminator],
+            });
+            return INVALID;
+        }
+        if (ctx.common.async) {
+            return option._parseAsync({
+                data: ctx.data,
+                path: ctx.path,
+                parent: ctx,
+            });
+        }
+        else {
+            return option._parseSync({
+                data: ctx.data,
+                path: ctx.path,
+                parent: ctx,
+            });
+        }
+    }
+    get discriminator() {
+        return this._def.discriminator;
+    }
+    get options() {
+        return this._def.options;
+    }
+    get optionsMap() {
+        return this._def.optionsMap;
+    }
+    /**
+     * The constructor of the discriminated union schema. Its behaviour is very similar to that of the normal z.union() constructor.
+     * However, it only allows a union of objects, all of which need to share a discriminator property. This property must
+     * have a different value for each object in the union.
+     * @param discriminator the name of the discriminator property
+     * @param types an array of object schemas
+     * @param params
+     */
+    static create(discriminator, options, params) {
+        // Get all the valid discriminator values
+        const optionsMap = new Map();
+        // try {
+        for (const type of options) {
+            const discriminatorValues = getDiscriminator(type.shape[discriminator]);
+            if (!discriminatorValues.length) {
+                throw new Error(`A discriminator value for key \`${discriminator}\` could not be extracted from all schema options`);
+            }
+            for (const value of discriminatorValues) {
+                if (optionsMap.has(value)) {
+                    throw new Error(`Discriminator property ${String(discriminator)} has duplicate value ${String(value)}`);
+                }
+                optionsMap.set(value, type);
+            }
+        }
+        return new ZodDiscriminatedUnion({
+            typeName: ZodFirstPartyTypeKind.ZodDiscriminatedUnion,
+            discriminator,
+            options,
+            optionsMap,
+            ...processCreateParams(params),
+        });
+    }
+}
 function mergeValues(a, b) {
     const aType = getParsedType(a);
     const bType = getParsedType(b);
@@ -4360,11 +4491,13 @@ const numberType = ZodNumber.create;
 ZodBigInt.create;
 const booleanType = ZodBoolean.create;
 ZodDate.create;
+const nullType = ZodNull.create;
 const unknownType = ZodUnknown.create;
 const neverType = ZodNever.create;
 const arrayType = ZodArray.create;
 const objectType = ZodObject.create;
 const unionType = ZodUnion.create;
+const discriminatedUnionType = ZodDiscriminatedUnion.create;
 ZodIntersection.create;
 ZodTuple.create;
 const recordType = ZodRecord.create;
@@ -4463,75 +4596,333 @@ function unwrap(value, message) {
   return value;
 }
 
-function keyIdentity(key) {
-  return JSON.stringify([key.namespace, key.key]);
-}
-
-const SCOPED_PUSH_PREVIEW_CAPABILITY = "scoped-push-preview-v1";
-const pushPreviewSelection = objectType({
-  keys: arrayType(stringType().min(1).max(1e3)).max(1e3),
-  namespaces: arrayType(stringType().min(1).max(1e3)).max(1e3),
-  prune: booleanType(),
-  localKeys: arrayType(
+const reported = discriminatedUnionType("source", [
+  objectType({ source: literalType("unknown"), value: nullType() }).strict(),
+  objectType({
+    source: enumType(["cli_reported", "agent_reported"]),
+    value: stringType().min(1).max(200)
+  }).strict()
+]);
+const agentProvenance = objectType({
+  version: literalType(1),
+  tool: reported,
+  toolVersion: reported,
+  provider: reported,
+  model: reported,
+  modelAlias: reported,
+  reasoningEffort: reported,
+  thinkingMode: reported,
+  thinkingBudget: numberType().int().nonnegative().nullable(),
+  startedAt: stringType().datetime({ offset: true }).nullable(),
+  finishedAt: stringType().datetime({ offset: true }).nullable()
+}).strict();
+const agentProvenanceDefaults = objectType({
+  tool: stringType().min(1).max(200).optional(),
+  toolVersion: stringType().min(1).max(200).optional(),
+  provider: stringType().min(1).max(200).optional(),
+  model: stringType().min(1).max(200).optional(),
+  modelAlias: stringType().min(1).max(200).optional(),
+  reasoningEffort: stringType().min(1).max(200).optional(),
+  thinkingMode: stringType().min(1).max(200).optional(),
+  thinkingBudget: numberType().int().nonnegative().nullable().optional()
+}).strict();
+const agentMetadataFile = objectType({
+  defaults: agentProvenanceDefaults.optional(),
+  batches: recordType(stringType().uuid(), agentProvenanceDefaults).optional()
+}).strict();
+const agentSelection = objectType({
+  operation: enumType(["translation", "review"]),
+  requestId: stringType().uuid(),
+  keyIds: arrayType(stringType().uuid()).max(1e4).default([]),
+  languages: arrayType(stringType().min(1).max(32)).min(1).max(100).optional(),
+  source: stringType().min(1).max(32).optional(),
+  replaceExisting: booleanType().default(false),
+  sourceWording: booleanType().default(false),
+  recheck: stringType().uuid().optional()
+}).strict().superRefine((value, ctx) => {
+  if (value.recheck) {
+    if (value.operation !== "review")
+      ctx.addIssue({
+        code: ZodIssueCode.custom,
+        path: ["recheck"],
+        message: "--recheck is only supported for review operations."
+      });
+    if (value.sourceWording || value.replaceExisting || value.keyIds.length > 0 || value.languages !== void 0 || value.source !== void 0)
+      ctx.addIssue({
+        code: ZodIssueCode.custom,
+        path: ["recheck"],
+        message: "Use --recheck alone for scope; it reuses the target and source language."
+      });
+    return;
+  }
+  if (value.operation === "translation" && value.sourceWording)
+    ctx.addIssue({
+      code: ZodIssueCode.custom,
+      path: ["sourceWording"],
+      message: "--source-wording is only supported for review operations."
+    });
+  if (value.operation === "review" && value.replaceExisting)
+    ctx.addIssue({
+      code: ZodIssueCode.custom,
+      path: ["replaceExisting"],
+      message: "--replace-existing is only supported for translation operations."
+    });
+  if (!value.source)
+    ctx.addIssue({
+      code: ZodIssueCode.custom,
+      path: ["source"],
+      message: "Required unless --recheck is provided."
+    });
+  if (!value.languages?.length)
+    ctx.addIssue({
+      code: ZodIssueCode.custom,
+      path: ["languages"],
+      message: "Required unless --recheck is provided."
+    });
+});
+const agentResult = objectType({
+  version: literalType(1),
+  runId: stringType().uuid(),
+  batchId: stringType().uuid(),
+  inputHash: stringType().regex(/^[a-f0-9]{64}$/),
+  cliVersion: stringType().min(1).max(100).optional(),
+  provenance: agentProvenance,
+  output: unknownType().refine((value) => value !== void 0, "Output is required")
+}).strict();
+const agentPackage = objectType({
+  version: literalType(1),
+  runId: stringType().uuid(),
+  projectId: stringType().uuid(),
+  operation: enumType(["translation", "review"]),
+  instructions: stringType(),
+  skipped: arrayType(unknownType()),
+  provenanceDefaults: agentProvenanceDefaults.optional(),
+  batches: arrayType(
     objectType({
-      key: stringType().min(1),
-      namespace: stringType(),
-      translations: recordType(
-        stringType().min(1).max(50),
-        stringType().regex(/^[a-f0-9]{64}$/).nullable()
+      batchId: stringType().uuid(),
+      inputHash: stringType(),
+      status: enumType(["imported", "awaiting_output", "stale"]).optional(),
+      request: unknownType(),
+      responseSchema: unknownType(),
+      receipt: unknownType().nullable(),
+      expected: arrayType(
+        objectType({ id: stringType(), languages: arrayType(stringType()) })
       )
     })
-  ).max(25e4)
-}).strict().refine(
-  (input) => {
-    const patterns = [...input.keys, ...input.namespaces];
-    return patterns.length <= 64 && patterns.reduce((sum, pattern) => sum + pattern.length, 0) <= 4096 && patterns.every((pattern) => !/[{}]/.test(pattern));
-  },
-  { message: "Selection requires the complete lookup" }
-).refine((input) => input.keys.length + input.namespaces.length > 0, {
-  message: "A key or namespace selection is required"
-}).refine(
-  (input) => new Set(input.localKeys.map(keyIdentity)).size === input.localKeys.length,
-  {
-    message: "Local key identities must be unique"
-  }
-);
+  )
+});
 
-const SCOPED_SYNC_CAPABILITY = "scoped-sync-v1";
-const scopedSyncSelection = objectType({
-  selection: pushPreviewSelection,
-  selectedKeys: arrayType(stringType().min(1).max(2001)).max(25e4).optional(),
-  includeWithheldChanges: booleanType(),
-  keysToRemove: arrayType(objectType({ key: stringType(), namespace: stringType() }).strict()).max(25e4).optional()
+function extractProvenanceDefaults(options) {
+  const raw = {};
+  if (options.tool !== void 0) raw.tool = options.tool;
+  if (options.toolVersion !== void 0) raw.toolVersion = options.toolVersion;
+  if (options.provider !== void 0) raw.provider = options.provider;
+  if (options.model !== void 0) raw.model = options.model;
+  if (options.modelAlias !== void 0) raw.modelAlias = options.modelAlias;
+  if (options.reasoningEffort !== void 0)
+    raw.reasoningEffort = options.reasoningEffort;
+  if (options.thinkingMode !== void 0)
+    raw.thinkingMode = options.thinkingMode;
+  if (options.thinkingBudget !== void 0) {
+    if (!/^\d+$/.test(options.thinkingBudget))
+      throw new Error("--thinking-budget must be a non-negative integer.");
+    raw.thinkingBudget = Number.parseInt(options.thinkingBudget, 10);
+  }
+  if (!Object.keys(raw).length) return void 0;
+  return agentProvenanceDefaults.parse(raw);
+}
+
+const stringFields = [
+  "tool",
+  "toolVersion",
+  "provider",
+  "model",
+  "modelAlias",
+  "reasoningEffort",
+  "thinkingMode"
+];
+function mergeAgentProvenance(reported, ...fallbacks) {
+  const merged = { ...reported };
+  for (const field of stringFields) {
+    if (merged[field].source !== "unknown") continue;
+    for (const fallback of fallbacks) {
+      const value = fallback?.[field];
+      if (value !== void 0) {
+        merged[field] = { source: "cli_reported", value };
+        break;
+      }
+    }
+  }
+  if (merged.thinkingBudget === null) {
+    for (const fallback of fallbacks) {
+      if (fallback?.thinkingBudget !== void 0 && fallback.thinkingBudget !== null) {
+        merged.thinkingBudget = fallback.thinkingBudget;
+        break;
+      }
+    }
+  }
+  return merged;
+}
+
+const defaultReviewModel = "gemini-4-argon";
+const reviewModel = literalType(defaultReviewModel);
+
+const reviewSelection = objectType({
+  scope: enumType(["translation", "source_wording"]).optional(),
+  jobId: stringType().uuid().optional(),
+  keys: arrayType(stringType().min(1)).default([]),
+  namespaces: arrayType(stringType()).default([]),
+  keyIds: arrayType(stringType().uuid()).optional(),
+  translationIds: arrayType(stringType().uuid()).optional(),
+  languages: arrayType(stringType().min(1)).max(200).optional(),
+  source: stringType().min(1).optional(),
+  type: literalType("").default(""),
+  model: reviewModel.default(defaultReviewModel),
+  recheck: stringType().uuid().optional()
+}).strict();
+reviewSelection.extend({
+  requestId: stringType().uuid(),
+  maxCreditUnits: numberType().int().nonnegative()
+});
+const reviewFinding = objectType({
+  id: stringType().min(1).max(100),
+  category: enumType([
+    "format",
+    "meaning",
+    "omission",
+    "addition",
+    "terminology",
+    "grammar",
+    "locale",
+    "style",
+    "ambiguity",
+    "context_conflict"
+  ]),
+  importance: enumType(["defect", "question", "suggestion"]),
+  explanation: stringType().min(1).max(4e3),
+  evidence: arrayType(objectType({ path: stringType().min(1), quote: stringType().min(1) })).min(1).max(12),
+  replacement: stringType().max(32e3).nullable(),
+  question: stringType().max(2e3).nullable()
+}).strict();
+const reviewChecks = enumType([
+  "meaning",
+  "completeness",
+  "terminology",
+  "fluency",
+  "locale",
+  "requirements"
+]);
+const concernResolution = objectType({
+  concernId: stringType().uuid(),
+  status: enumType(["resolved", "remains", "needs_context"]),
+  reason: stringType().trim().min(1).max(2e3)
+}).strict();
+const legacyReviewerReport = objectType({
+  resultId: stringType().uuid(),
+  checks: arrayType(
+    objectType({
+      check: reviewChecks,
+      result: enumType(["pass", "finding", "needs_context"]),
+      explanation: stringType().min(1).max(2e3)
+    })
+  ).length(6),
+  findings: arrayType(reviewFinding).max(20),
+  concernResolutions: arrayType(concernResolution).max(50).optional()
+}).strict();
+unionType([
+  legacyReviewerReport,
+  objectType({
+    resultId: stringType().uuid(),
+    checksCompleted: literalType(true),
+    findings: arrayType(reviewFinding).max(20),
+    concernResolutions: arrayType(concernResolution).max(50).optional()
+  }).strict()
+]);
+const reviewDecisionInput = objectType({
+  requestId: stringType().uuid(),
+  resultId: stringType().uuid(),
+  expectedRevision: numberType().int().nonnegative(),
+  inputHash: stringType().length(64),
+  findingIds: arrayType(stringType().min(1)).min(1).max(20),
+  action: enumType(["apply", "dismiss", "clarify", "defer"]),
+  reason: stringType().trim().min(1).max(4e3),
+  evidence: arrayType(stringType().min(1).max(2e3)).max(12).default([]),
+  value: stringType().max(32e3).optional(),
+  answer: stringType().trim().min(1).max(4e3).optional()
+}).strict().superRefine((decision, ctx) => {
+  if (decision.action === "apply" && decision.value === void 0)
+    ctx.addIssue({
+      code: "custom",
+      message: "Applying a correction requires the final value."
+    });
+  if (decision.action === "clarify" && !decision.answer)
+    ctx.addIssue({
+      code: "custom",
+      message: "Clarification requires an answer."
+    });
+  if (decision.action !== "apply" && decision.value !== void 0)
+    ctx.addIssue({
+      code: "custom",
+      message: "Only apply accepts replacement wording."
+    });
+  if (decision.action !== "clarify" && decision.answer !== void 0)
+    ctx.addIssue({
+      code: "custom",
+      message: "Only clarify accepts an answer."
+    });
+  if (new Set(decision.findingIds).size !== decision.findingIds.length)
+    ctx.addIssue({ code: "custom", message: "Duplicate finding IDs." });
+});
+
+const agentTranslationOutput = recordType(
+  recordType(
+    objectType({
+      value: stringType().max(32e3).refine(
+        (value) => value.trim().length > 0,
+        "Translation value must not be empty or whitespace-only."
+      ),
+      questions: arrayType(
+        objectType({ question: stringType().trim().min(1).max(2e3) }).strict()
+      ).max(20)
+    }).strict()
+  )
+);
+const agentReviewOutput = objectType({
+  checksCompleted: literalType(true),
+  passedIds: arrayType(stringType().regex(/^r(?:0|[1-9]\d*)$/)),
+  results: arrayType(
+    objectType({
+      resultId: stringType().regex(/^r(?:0|[1-9]\d*)$/),
+      findings: arrayType(reviewFinding).max(20),
+      concernResolutions: arrayType(concernResolution).max(50).optional()
+    }).strict()
+  )
 }).strict();
 
-function getNamespace$1(key) {
-  if ("namespace" in key) {
-    return key.namespace;
+function validateAgentOutput(operation, expected, raw) {
+  const ids = expected.map((item) => item.id);
+  const check = (actual, requested) => {
+    if (actual.length !== requested.length || new Set(actual).size !== actual.length || actual.some((id) => !requested.includes(id)))
+      throw new Error("Output has missing, duplicate or unexpected coverage.");
+  };
+  if (operation === "review") {
+    const output2 = agentReviewOutput.parse(raw);
+    check(
+      [...output2.passedIds, ...output2.results.map((item) => item.resultId)],
+      ids
+    );
+    if (output2.results.some(
+      (result) => !result.findings.length && !result.concernResolutions?.length
+    ))
+      throw new Error(
+        "Use a pass receipt for results without findings or prior concerns."
+      );
+    return;
   }
-  return key.local?.namespace ?? key.server?.namespace ?? "";
-}
-function getComparisonKey(key) {
-  return `${getNamespace$1(key)}:${key.key}`;
-}
-function formatNamespacedKey(key) {
-  const namespace = getNamespace$1(key);
-  return namespace ? `${key.key} [${namespace}]` : key.key;
-}
-
-function createPushPreviewManifest(local) {
-  return Object.values(local.mergedKeysByKeyByNamespace).flatMap(
-    (keys) => Object.values(keys).map((key) => ({
-      key: key.key,
-      namespace: getNamespace$1(key),
-      translations: Object.fromEntries(
-        Object.entries(key.translations).map(([language, translation]) => [
-          language,
-          translation.local?.value == null ? null : createHash("sha256").update(translation.local.value).digest("hex")
-        ])
-      )
-    }))
-  );
+  const output = agentTranslationOutput.parse(raw);
+  check(Object.keys(output), ids);
+  for (const item of expected)
+    check(Object.keys(output[item.id] ?? {}), item.languages);
 }
 
 var __defProp$2 = Object.defineProperty;
@@ -4548,6 +4939,96 @@ class CliRequestError extends Error {
     this.httpStatus = input.httpStatus;
     this.details = input.details;
   }
+}
+
+function describeLocalError(error) {
+  if (error instanceof SyntaxError)
+    return { code: "invalid_json", message: error.message };
+  if (error instanceof ZodError) {
+    const message = error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+    return { code: "invalid_envelope", message };
+  }
+  if (error instanceof Error)
+    return { code: "invalid_output", message: error.message };
+  return { code: "invalid_output", message: String(error) };
+}
+function classifyServerError(error) {
+  if (error instanceof CliRequestError) {
+    if (error.code === "agent_review_stale" || error.code === "agent_translation_stale")
+      return "stale";
+    if (error.code === "agent_batch_conflict" || error.code === "agent_input_mismatch")
+      return "conflict";
+    if (error.code === "agent_output_invalid" || error.code === "agent_contract_disabled" || error.code === "invalid_input" || error.httpStatus === 400)
+      return "invalid";
+  }
+  return "failed";
+}
+async function processAgentBatch(params) {
+  const { batch } = params;
+  let text;
+  try {
+    text = await readFile(
+      join$1(params.directory, "results", `${batch.batchId}.json`),
+      "utf8"
+    );
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT")
+      return { batchId: batch.batchId, status: "missing" };
+    throw error;
+  }
+  let payload;
+  try {
+    const parsed = agentResult.parse(JSON.parse(text));
+    if (parsed.runId !== params.runId || parsed.batchId !== batch.batchId || parsed.inputHash !== batch.inputHash)
+      throw new Error("Result does not match its manifest batch.");
+    validateAgentOutput(params.operation, batch.expected, parsed.output);
+    payload = {
+      ...parsed,
+      cliVersion: params.cliVersion,
+      provenance: mergeAgentProvenance(
+        parsed.provenance,
+        ...params.provenanceFallbacks
+      )
+    };
+  } catch (error) {
+    return {
+      batchId: batch.batchId,
+      status: "invalid",
+      error: describeLocalError(error)
+    };
+  }
+  if (params.action === "validate")
+    return { batchId: batch.batchId, status: "valid_shape" };
+  try {
+    const receipt = await params.submit(payload);
+    return { batchId: batch.batchId, status: "imported", receipt };
+  } catch (error) {
+    const status = classifyServerError(error);
+    if (error instanceof CliRequestError) {
+      return {
+        batchId: batch.batchId,
+        status,
+        error: {
+          code: error.code ?? "request_failed",
+          message: error.message,
+          ...error.httpStatus === void 0 ? {} : { httpStatus: error.httpStatus }
+        }
+      };
+    }
+    return {
+      batchId: batch.batchId,
+      status,
+      error: {
+        code: "request_failed",
+        message: error instanceof Error ? error.message : String(error)
+      }
+    };
+  }
+}
+
+async function readAgentMetadataFile(path) {
+  if (!path) return void 0;
+  return agentMetadataFile.parse(JSON.parse(await readFile(path, "utf8")));
 }
 
 function getRetryAfterMs(value, now = Date.now()) {
@@ -4650,6 +5131,264 @@ function withReviewCapability(init) {
 }
 function sleep$1(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function writeImmutableAgentFile(path, content) {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile$1(temporary, content, { flag: "wx" });
+    try {
+      await link(temporary, path);
+    } catch (error) {
+      if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST")
+        throw error;
+      if (await readFile(path, "utf8") !== content)
+        throw new Error(
+          `Refusing to overwrite different package content: ${path}`
+        );
+    }
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function writeAgentPackage(directory, raw, provenanceDefaults) {
+  const bundle = agentPackage.parse(raw);
+  const manifest = {
+    ...bundle,
+    ...provenanceDefaults ? { provenanceDefaults } : {},
+    batches: bundle.batches.map(({ batchId, inputHash, expected }) => ({
+      batchId,
+      inputHash,
+      expected,
+      receipt: null
+    }))
+  };
+  const output = resolve(directory);
+  await mkdir(output, { recursive: true });
+  await mkdir(join$1(output, "batches"), { recursive: true });
+  await mkdir(join$1(output, "results"), { recursive: true });
+  await writeImmutableAgentFile(
+    join$1(output, "instructions.md"),
+    bundle.instructions
+  );
+  for (const batch of bundle.batches) {
+    await writeImmutableAgentFile(
+      join$1(output, "batches", `${batch.batchId}.request.json`),
+      JSON.stringify(batch.request, null, 2)
+    );
+    await writeImmutableAgentFile(
+      join$1(output, "batches", `${batch.batchId}.response.schema.json`),
+      JSON.stringify(batch.responseSchema, null, 2)
+    );
+  }
+  await writeImmutableAgentFile(
+    join$1(output, "manifest.json"),
+    JSON.stringify(manifest, null, 2)
+  );
+  return {
+    output,
+    runId: bundle.runId,
+    batches: bundle.batches.length,
+    skipped: bundle.skipped
+  };
+}
+
+async function agentCommand(ctx, input, cliVersion) {
+  const base = `${ctx.host}/api/cli/${ctx.projectId}/agent/runs`;
+  const request = (url, body) => requestCliJson(url, {
+    method: body === void 0 ? "GET" : "POST",
+    headers: {
+      Authorization: `Bearer ${ctx.accessToken}`,
+      "Content-Type": "application/json"
+    },
+    ...body === void 0 ? {} : { body: JSON.stringify(body) }
+  });
+  if (input.action === "prepare") {
+    const provenanceDefaults = extractProvenanceDefaults(input.options);
+    const requestId = input.options.requestId ?? randomUUID();
+    process.stderr.write(
+      `Agent preparation request ID: ${requestId}. Reuse --request-id after interrupted preparation.
+`
+    );
+    const selection = agentSelection.parse({
+      operation: input.operation,
+      requestId,
+      ...input.options.source === void 0 ? {} : { source: input.options.source },
+      ...input.options.languages === void 0 ? {} : {
+        languages: input.options.languages.split(",").map((code) => code.trim()).filter(Boolean)
+      },
+      keyIds: input.options.keyId,
+      sourceWording: input.options.sourceWording,
+      replaceExisting: input.options.replaceExisting,
+      ...input.options.recheck === void 0 ? {} : { recheck: input.options.recheck }
+    });
+    console.info(
+      JSON.stringify(
+        await writeAgentPackage(
+          input.options.output,
+          await request(base, selection),
+          provenanceDefaults
+        ),
+        null,
+        2
+      )
+    );
+    return;
+  }
+  if (input.action === "download") {
+    const provenanceDefaults = extractProvenanceDefaults(input.options);
+    console.info(
+      JSON.stringify(
+        await writeAgentPackage(
+          input.output,
+          await request(`${base}/${encodeURIComponent(input.runId)}`),
+          provenanceDefaults
+        ),
+        null,
+        2
+      )
+    );
+    return;
+  }
+  const bundle = agentPackage.parse(
+    JSON.parse(await readFile(join$1(input.directory, "manifest.json"), "utf8"))
+  );
+  if (bundle.projectId !== ctx.projectId)
+    throw new Error("Package belongs to another project.");
+  if (input.action === "status") {
+    const status = agentPackage.parse(await request(`${base}/${bundle.runId}`));
+    console.info(
+      JSON.stringify(
+        {
+          runId: status.runId,
+          skipped: status.skipped,
+          batches: status.batches.map(({ batchId, receipt, status: state }) => ({
+            batchId,
+            receipt,
+            status: state ?? (receipt ? "imported" : "awaiting_output")
+          }))
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+  const cliDefaults = extractProvenanceDefaults(input.options);
+  const metadata = await readAgentMetadataFile(input.options.metadata);
+  const results = [];
+  for (const batch of bundle.batches) {
+    const common = {
+      directory: input.directory,
+      runId: bundle.runId,
+      operation: bundle.operation,
+      batch,
+      cliVersion,
+      provenanceFallbacks: [
+        metadata?.batches?.[batch.batchId],
+        cliDefaults,
+        metadata?.defaults,
+        bundle.provenanceDefaults
+      ]
+    };
+    results.push(
+      await processAgentBatch(
+        input.action === "import" ? {
+          ...common,
+          action: "import",
+          submit: (payload) => request(`${base}/${bundle.runId}`, payload)
+        } : { ...common, action: "validate" }
+      )
+    );
+  }
+  const counts = {
+    total: results.length,
+    imported: results.filter((item) => item.status === "imported").length,
+    valid: results.filter((item) => item.status === "valid_shape").length,
+    missing: results.filter((item) => item.status === "missing").length,
+    invalid: results.filter((item) => item.status === "invalid").length,
+    stale: results.filter((item) => item.status === "stale").length,
+    conflict: results.filter((item) => item.status === "conflict").length,
+    failed: results.filter((item) => item.status === "failed").length
+  };
+  const okStatus = input.action === "import" ? "imported" : "valid_shape";
+  const incomplete = results.some((item) => item.status !== okStatus);
+  console.info(
+    JSON.stringify({ runId: bundle.runId, summary: counts, results }, null, 2)
+  );
+  return incomplete ? 2 : 0;
+}
+
+function keyIdentity(key) {
+  return JSON.stringify([key.namespace, key.key]);
+}
+
+const SCOPED_PUSH_PREVIEW_CAPABILITY = "scoped-push-preview-v1";
+const pushPreviewSelection = objectType({
+  keys: arrayType(stringType().min(1).max(1e3)).max(1e3),
+  namespaces: arrayType(stringType().min(1).max(1e3)).max(1e3),
+  prune: booleanType(),
+  localKeys: arrayType(
+    objectType({
+      key: stringType().min(1),
+      namespace: stringType(),
+      translations: recordType(
+        stringType().min(1).max(50),
+        stringType().regex(/^[a-f0-9]{64}$/).nullable()
+      )
+    })
+  ).max(25e4)
+}).strict().refine(
+  (input) => {
+    const patterns = [...input.keys, ...input.namespaces];
+    return patterns.length <= 64 && patterns.reduce((sum, pattern) => sum + pattern.length, 0) <= 4096 && patterns.every((pattern) => !/[{}]/.test(pattern));
+  },
+  { message: "Selection requires the complete lookup" }
+).refine((input) => input.keys.length + input.namespaces.length > 0, {
+  message: "A key or namespace selection is required"
+}).refine(
+  (input) => new Set(input.localKeys.map(keyIdentity)).size === input.localKeys.length,
+  {
+    message: "Local key identities must be unique"
+  }
+);
+
+const SCOPED_SYNC_CAPABILITY = "scoped-sync-v1";
+const scopedSyncSelection = objectType({
+  selection: pushPreviewSelection,
+  selectedKeys: arrayType(stringType().min(1).max(2001)).max(25e4).optional(),
+  includeWithheldChanges: booleanType(),
+  keysToRemove: arrayType(objectType({ key: stringType(), namespace: stringType() }).strict()).max(25e4).optional()
+}).strict();
+
+function getNamespace$1(key) {
+  if ("namespace" in key) {
+    return key.namespace;
+  }
+  return key.local?.namespace ?? key.server?.namespace ?? "";
+}
+function getComparisonKey(key) {
+  return `${getNamespace$1(key)}:${key.key}`;
+}
+function formatNamespacedKey(key) {
+  const namespace = getNamespace$1(key);
+  return namespace ? `${key.key} [${namespace}]` : key.key;
+}
+
+function createPushPreviewManifest(local) {
+  return Object.values(local.mergedKeysByKeyByNamespace).flatMap(
+    (keys) => Object.values(keys).map((key) => ({
+      key: key.key,
+      namespace: getNamespace$1(key),
+      translations: Object.fromEntries(
+        Object.entries(key.translations).map(([language, translation]) => [
+          language,
+          translation.local?.value == null ? null : createHash("sha256").update(translation.local.value).digest("hex")
+        ])
+      )
+    }))
+  );
 }
 
 const COMPACT_CLI_QUALITY_HEADER = "X-Babli-Quality";
@@ -5260,7 +5999,10 @@ const zFileFormat = enumType([
 ]);
 const defaultHost = "https://www.babli.ai";
 const zYamlOptions = objectType({
-  version: stringType().optional()
+  version: stringType().optional(),
+  lineWidth: numberType().int().nonnegative().optional().describe(
+    "Preferred YAML line width on pull. Defaults to 80. Use 0 to disable wrapping."
+  )
 });
 const zFileOptions = objectType({
   nested: booleanType().default(true).describe(
@@ -9462,7 +10204,8 @@ function generateYaml(keys, localeCode, fileOptions) {
   return stringify(yamlObject, {
     version: "1.1",
     nullStr: "",
-    singleQuote: true
+    singleQuote: true,
+    lineWidth: fileOptions.yaml.lineWidth ?? 80
   });
 }
 
@@ -10903,116 +11646,6 @@ Project instructions take precedence where they conflict.`
   }
 }
 
-const defaultReviewModel = "gemini-4-argon";
-const reviewModel = literalType(defaultReviewModel);
-
-const reviewSelection = objectType({
-  scope: enumType(["translation", "source_wording"]).optional(),
-  jobId: stringType().uuid().optional(),
-  keys: arrayType(stringType().min(1)).default([]),
-  namespaces: arrayType(stringType()).default([]),
-  keyIds: arrayType(stringType().uuid()).optional(),
-  translationIds: arrayType(stringType().uuid()).optional(),
-  languages: arrayType(stringType().min(1)).max(200).optional(),
-  source: stringType().min(1).optional(),
-  type: literalType("").default(""),
-  model: reviewModel.default(defaultReviewModel),
-  recheck: stringType().uuid().optional()
-}).strict();
-reviewSelection.extend({
-  requestId: stringType().uuid(),
-  maxCreditUnits: numberType().int().nonnegative()
-});
-const reviewFinding = objectType({
-  id: stringType().min(1).max(100),
-  category: enumType([
-    "format",
-    "meaning",
-    "omission",
-    "addition",
-    "terminology",
-    "grammar",
-    "locale",
-    "style",
-    "ambiguity",
-    "context_conflict"
-  ]),
-  importance: enumType(["defect", "question", "suggestion"]),
-  explanation: stringType().min(1).max(4e3),
-  evidence: arrayType(objectType({ path: stringType().min(1), quote: stringType().min(1) })).min(1).max(12),
-  replacement: stringType().max(32e3).nullable(),
-  question: stringType().max(2e3).nullable()
-}).strict();
-const reviewChecks = enumType([
-  "meaning",
-  "completeness",
-  "terminology",
-  "fluency",
-  "locale",
-  "requirements"
-]);
-const concernResolution = objectType({
-  concernId: stringType().uuid(),
-  status: enumType(["resolved", "remains", "needs_context"]),
-  reason: stringType().trim().min(1).max(2e3)
-}).strict();
-const legacyReviewerReport = objectType({
-  resultId: stringType().uuid(),
-  checks: arrayType(
-    objectType({
-      check: reviewChecks,
-      result: enumType(["pass", "finding", "needs_context"]),
-      explanation: stringType().min(1).max(2e3)
-    })
-  ).length(6),
-  findings: arrayType(reviewFinding).max(20),
-  concernResolutions: arrayType(concernResolution).max(50).optional()
-}).strict();
-unionType([
-  legacyReviewerReport,
-  objectType({
-    resultId: stringType().uuid(),
-    checksCompleted: literalType(true),
-    findings: arrayType(reviewFinding).max(20),
-    concernResolutions: arrayType(concernResolution).max(50).optional()
-  }).strict()
-]);
-const reviewDecisionInput = objectType({
-  requestId: stringType().uuid(),
-  resultId: stringType().uuid(),
-  expectedRevision: numberType().int().nonnegative(),
-  inputHash: stringType().length(64),
-  findingIds: arrayType(stringType().min(1)).min(1).max(20),
-  action: enumType(["apply", "dismiss", "clarify", "defer"]),
-  reason: stringType().trim().min(1).max(4e3),
-  evidence: arrayType(stringType().min(1).max(2e3)).max(12).default([]),
-  value: stringType().max(32e3).optional(),
-  answer: stringType().trim().min(1).max(4e3).optional()
-}).strict().superRefine((decision, ctx) => {
-  if (decision.action === "apply" && decision.value === void 0)
-    ctx.addIssue({
-      code: "custom",
-      message: "Applying a correction requires the final value."
-    });
-  if (decision.action === "clarify" && !decision.answer)
-    ctx.addIssue({
-      code: "custom",
-      message: "Clarification requires an answer."
-    });
-  if (decision.action !== "apply" && decision.value !== void 0)
-    ctx.addIssue({
-      code: "custom",
-      message: "Only apply accepts replacement wording."
-    });
-  if (decision.action !== "clarify" && decision.answer !== void 0)
-    ctx.addIssue({
-      code: "custom",
-      message: "Only clarify accepts an answer."
-    });
-  if (new Set(decision.findingIds).size !== decision.findingIds.length)
-    ctx.addIssue({ code: "custom", message: "Duplicate finding IDs." });
-});
-
 async function inspectQualityRun(context, runId, wait, timeout) {
   const id = stringType().uuid().parse(runId);
   const deadline = Date.now() + numberType().int().min(1).parse(timeout) * 1e3;
@@ -11021,7 +11654,9 @@ async function inspectQualityRun(context, runId, wait, timeout) {
       `${context.host}/api/cli/${context.projectId}/quality/runs/${id}`,
       { headers: { Authorization: `Bearer ${context.accessToken}` } }
     );
-    const result = objectType({ status: enumType(["running", "complete", "failed"]) }).passthrough().parse(raw);
+    const result = objectType({
+      status: enumType(["running", "awaiting_output", "complete", "failed"])
+    }).passthrough().parse(raw);
     if (!wait || result.status !== "running") return result;
     if (Date.now() >= deadline) return { ...result, status: "timeout" };
     await setTimeout$1(1e3);
@@ -11211,6 +11846,46 @@ function registerAdministrationCommands(program, run, withGlobalOptions) {
     "Atomically merge JSON terms; preserves unrelated terms and translations"
   ).requiredOption("--file <path>", "JSON file or - for stdin").option("--dry-run", "Validate permissions and file without writing").action(
     async (options) => run({ kind: "glossary", action: "import", options })
+  );
+}
+
+function withProvenanceOptions(command) {
+  return command.option("--tool <name>", "Default worker tool name (cli_reported)").option("--tool-version <version>", "Default worker tool version").option("--provider <name>", "Default worker model provider").option("--model <id>", "Default worker model identifier").option("--model-alias <alias>", "Default worker model alias").option("--reasoning-effort <level>", "Default worker reasoning effort").option("--thinking-mode <mode>", "Default worker thinking mode").option("--thinking-budget <tokens>", "Default worker thinking budget");
+}
+function registerAgentCommands(program, run, withGlobalOptions) {
+  const agent = program.command("agent").description(
+    "Translate and review using your own agent; current review passes grant AI approval"
+  );
+  withProvenanceOptions(withGlobalOptions(agent.command("prepare <operation>"))).requiredOption("--output <directory>").option("--source <code>").option("--languages <codes>").option(
+    "--key-id <uuid>",
+    "Select keys (repeatable)",
+    (value, values) => [...values, value],
+    []
+  ).option(
+    "--replace-existing",
+    "Explicitly replace selected existing translations",
+    false
+  ).option("--source-wording", "Review source wording itself", false).option(
+    "--recheck <result-id>",
+    "Prepare an external review recheck for a prior review result"
+  ).option("--request-id <uuid>", "Reuse after interrupted preparation").action(
+    async (operation, options) => run({ action: "prepare", operation, options })
+  );
+  withProvenanceOptions(withGlobalOptions(agent.command("download <run-id>"))).requiredOption("--output <directory>").action(
+    async (runId, options) => run({ action: "download", runId, output: options.output, options })
+  );
+  for (const action of ["validate", "import"]) {
+    withProvenanceOptions(
+      withGlobalOptions(agent.command(`${action} <directory>`))
+    ).option(
+      "--metadata <path>",
+      "JSON file with default and per-batch worker provenance metadata"
+    ).action(
+      async (directory, options) => run({ action, directory, options })
+    );
+  }
+  withGlobalOptions(agent.command("status <directory>")).action(
+    async (directory) => run({ action: "status", directory })
   );
 }
 
@@ -12940,7 +13615,7 @@ async function loadStartupSummary(input) {
 }
 
 async function loadTransform(transformPath, cwd) {
-  const absolutePath = resolve(cwd, transformPath);
+  const absolutePath = resolve$1(cwd, transformPath);
   let loaded;
   try {
     loaded = await import(pathToFileURL(absolutePath).href);
@@ -15032,6 +15707,7 @@ Commands:
   job <jobId>                  Check status, add --processes to list batches
 
   quality check|show|decide|retry  Review translations through your coding agent
+  agent prepare|download|validate|import|status  Translate and review using your own agent
   questions                    Show and answer translation questions
 
   key list                     List remote keys
@@ -15512,6 +16188,13 @@ ${agentTranslationGuidance}
     });
   }
 );
+registerAgentCommands(
+  program,
+  async (input) => {
+    await run({ action: "agent", input });
+  },
+  withGlobalOptions
+);
 registerQualityCommands(
   program,
   async (input) => {
@@ -15847,6 +16530,18 @@ async function runAction(cliInput, flags) {
     accessToken,
     flags
   };
+  if (cliInput.action === "agent") {
+    if (!server.capabilities?.includes("agent-work-v1"))
+      throw new Error(
+        "This server does not support agent work packages. Update the server first."
+      );
+    const exitCode = await agentCommand(
+      surgicalCtx,
+      cliInput.input,
+      buildInfo.versionLabel
+    );
+    return { needPush: false, needPull: false, exitCode };
+  }
   if (cliInput.action === "quality") {
     if (!server.capabilities?.includes("quality-review-v1"))
       throw new Error(

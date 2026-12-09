@@ -84,6 +84,11 @@
                 "properties": {
                   "version": {
                     "type": "string"
+                  },
+                  "lineWidth": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Preferred YAML line width on pull. Defaults to 80. Use 0 to disable wrapping."
                   }
                 },
                 "additionalProperties": false,

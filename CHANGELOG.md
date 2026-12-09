@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
+### Added
+
+- Use your own agent for translation and review with `babli agent prepare`, `download`, `validate`, `import`, and `status`. Export Babli's prepared batches, run them with external workers (with `--source-wording`, `--recheck`, `--replace-existing`, `--key-id`, `--request-id`, and worker provenance flags/`--metadata`), validate locally, and import results back with per-batch receipts and AI approval on valid review passes. `babli quality` also recognizes `awaiting_output` external review runs without polling.
+- Configure per-file YAML line wrapping on `babli pull` via `yaml.lineWidth` on `translationFiles` entries in `babli.json` (set `0` to disable 80-character wrapping, or a positive integer for a custom width).
+
 ## [0.15.0] - 2026-11-20
 
 ### Added
