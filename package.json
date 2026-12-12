@@ -1,6 +1,6 @@
 {
   "name": "babli",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -14,6 +14,7 @@
   "files": [
     "dist/index.js",
     "dist/build-info.json",
+    "dist/tree-sitter-tsx.wasm",
     "README.md",
     "CHANGELOG.md",
     "babli-json-schema.json"
@@ -31,11 +32,12 @@
   "dependencies": {
     "@inquirer/prompts": "^7.10.1",
     "commander": "^14.0.3",
-    "glob": "^14.0.2",
+    "glob": "^14.0.9",
     "ignore": "^7.0.5",
     "js-yaml": "^4.1.1",
     "open": "^10.2.0",
     "papaparse": "^5.7.1",
+    "picomatch": "^4.0.7",
     "pofile": "^1.1.4",
     "web-tree-sitter": "^0.26.8",
     "yaml": "^2.8.3"
@@ -45,7 +47,7 @@
     "@rollup/plugin-node-resolve": "^15.3.1",
     "@types/node": "^24.12.0",
     "babli-sync": "workspace:*",
-    "minimatch": "^10.2.5",
+    "minimatch": "^11.0.12",
     "rollup": "^4.60.1",
     "rollup-plugin-esbuild": "^6.2.1",
     "rollup-plugin-tsconfig-paths": "^1.5.2",

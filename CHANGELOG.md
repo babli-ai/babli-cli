@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-12
+
+### Added
+
+- Configure agent batch sizes with `--batch-size` (1–200, default 60).
+- Translate unapproved sources with `--allow-unapproved-sources` and review approved items with `--include-approved`.
+- Report unsupported translation arrays in `push` and `status`, including JSON output.
+
+### Changed
+
+- Login credentials persist across CLI upgrades, with automatic migration of existing credentials when available.
+- Agent reviews skip currently approved items by default.
+- Simplified source-wording reviews and reduced agent package sizes.
+- `babli pull --json` summarizes missing translations by language. **Use `--full` to retain the complete list.**
+
+### Fixed
+
+- Improved authentication and configuration error messages.
+- Updated dependencies to address security vulnerabilities.
+
 ## [0.16.0] - 2026-12-09
 
 ### Added

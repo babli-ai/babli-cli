@@ -575,7 +575,9 @@ babli agent validate .babli/work/review
 babli agent import .babli/work/review
 ```
 
-Use repeatable `--key-id` to scope preparation; translation defaults to missing values. `--replace-existing` explicitly requests replacements. `--source-wording` prepares review of the selected source wording itself, for example `--source en --languages en`. `--recheck <result-id>` prepares an external review recheck that carries forward prior findings, concern identities, and clarifications. Existing source approval and reference eligibility rules still apply to translation.
+Use repeatable `--key-id` to scope preparation. Translation defaults to missing values. Use `--replace-existing` to request replacements and `--allow-unapproved-sources` to translate before source approval. Review defaults to items with missing or stale approvals. Pass `--include-approved` to review approved items again.
+
+For source-wording review, use `--source-wording --source en` or name the source languages with `--source-wording --languages en,cs`. Use `--recheck <result-id>` to carry forward a prior review's findings, concern identities, and clarifications. Agent batches contain up to 60 items by default. Override the limit with `--batch-size <n>` (1–200).
 
 `prepare` prints a request UUID before submission. Reuse `--request-id` after an uncertain response, or use `babli agent download <run-id> --output <directory>` to resume export. Matching files are preserved; different package content is rejected. `babli agent status <directory>` fetches server receipts and batch freshness. All commands support `--json --no-interaction`.
 
